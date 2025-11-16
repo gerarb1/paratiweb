@@ -573,6 +573,191 @@ function displayMessage($message, $type = 'success') {
 
 
 // ============================================
+// SECCIÓN 4: PEDIDOS
+// ============================================
+
+/**
+ * Crear un nuevo pedido
+ * 
+ * @param int $userId ID del usuario
+ * @param array $cart Detalles del carrito
+ * @param string $direccion Dirección de entrega
+ * @param string $telefono Teléfono de contacto
+ * @param string $notas Notas adicionales
+ * @return array ['success' => bool, 'message' => string, 'order_id' => int]
+ */
+function createOrder($userId, $cart, $direccion, $telefono, $notas = '') {
+    global $conn;
+    
+    if (empty($cart['items'])) {
+        return ['success' => false, 'message' => 'El carrito está vacío'];
+    }
+    
+    try {
+        $conn->begin_transaction();
+        
+        // Insertar pedido
+        $stmt = $conn->prepare("
+            INSERT INTO pedidos (usuario_id, total, direccion_entrega, telefono, notas, estado, fecha) 
+            VALUES (?, ?, ?, ?, ?, 'pendiente', NOW())
+        ");
+        $stmt->bind_param("idsss", $userId, $cart['total'], $direccion, $telefono, $notas);
+        $stmt->execute();
+        
+        $orderId = $conn->insert_id;
+        
+        // Insertar items del pedido
+        $stmt = $conn->prepare("
+            INSERT INTO pedido_items (pedido_id, producto_id, cantidad, precio, subtotal) 
+            VALUES (?, ?, ?, ?, ?)
+        ");
+        
+        foreach ($cart['items'] as $item) {
+            $stmt->bind_param(
+                "iiidd",
+                $orderId,
+                $item['product']['id'],
+                $item['qty'],
+                $item['product']['precio'],
+                $item['subtotal']
+            );
+            $stmt->execute();
+        }
+        
+        $conn->commit();
+        
+        return [
+            'success' => true,
+            'message' => 'Pedido creado exitosamente',
+            'order_id' => $orderId
+        ];
+        
+    } catch (Exception $e) {
+        $conn->rollback();
+        error_log("Error en createOrder: " . $e->getMessage());
+        return ['success' => false, 'message' => 'Error al crear el pedido'];
+    }
+}
+
+/**
+ * Obtener pedidos de un usuario
+ * 
+ * @param int $userId ID del usuario
+ * @return array Lista de pedidos
+ */
+function getUserOrders($userId) {
+    global $conn;
+    
+    try {
+        $stmt = $conn->prepare("
+            SELECT * FROM pedidos 
+            WHERE usuario_id = ? 
+            ORDER BY fecha DESC
+        ");
+        $stmt->bind_param("i", $userId);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        
+        return $result->fetch_all(MYSQLI_ASSOC);
+        
+    } catch (Exception $e) {
+        error_log("Error en getUserOrders: " . $e->getMessage());
+        return [];
+    }
+}
+
+/**
+ * Obtener detalles de un pedido específico
+ * 
+ * @param int $orderId ID del pedido
+ * @param int $userId ID del usuario (para verificar pertenencia)
+ * @return array|null Detalles del pedido o null
+ */
+function getOrderDetails($orderId, $userId = null) {
+    global $conn;
+    
+    try {
+        $sql = "
+            SELECT p.*, u.nombre as cliente_nombre, u.email as cliente_email 
+            FROM pedidos p 
+            LEFT JOIN usuarios u ON p.usuario_id = u.id 
+            WHERE p.id = ?
+        ";
+        
+        if ($userId !== null) {
+            $sql .= " AND p.usuario_id = ?";
+            $stmt = $conn->prepare($sql);
+            $stmt->bind_param("ii", $orderId, $userId);
+        } else {
+            $stmt = $conn->prepare($sql);
+            $stmt->bind_param("i", $orderId);
+        }
+        
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $order = $result->fetch_assoc();
+        
+        if (!$order) {
+            return null;
+        }
+        
+        // Obtener items del pedido
+        $stmt = $conn->prepare("
+            SELECT pi.*, pr.nombre as producto_nombre, pr.imagen_url 
+            FROM pedido_items pi 
+            LEFT JOIN productos pr ON pi.producto_id = pr.id 
+            WHERE pi.pedido_id = ?
+        ");
+        $stmt->bind_param("i", $orderId);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $order['items'] = $result->fetch_all(MYSQLI_ASSOC);
+        
+        return $order;
+        
+    } catch (Exception $e) {
+        error_log("Error en getOrderDetails: " . $e->getMessage());
+        return null;
+    }
+}
+
+/**
+ * Actualizar estado de un pedido (solo admin)
+ * 
+ * @param int $orderId ID del pedido
+ * @param string $estado Nuevo estado
+ * @return array ['success' => bool, 'message' => string]
+ */
+function updateOrderStatus($orderId, $estado) {
+    global $conn;
+    
+    if (!isAdmin()) {
+        return ['success' => false, 'message' => 'Acceso denegado'];
+    }
+    
+    $estadosValidos = ['pendiente', 'procesando', 'enviado', 'entregado', 'cancelado'];
+    if (!in_array($estado, $estadosValidos)) {
+        return ['success' => false, 'message' => 'Estado inválido'];
+    }
+    
+    try {
+        $stmt = $conn->prepare("UPDATE pedidos SET estado = ? WHERE id = ?");
+        $stmt->bind_param("si", $estado, $orderId);
+        
+        if ($stmt->execute()) {
+            return ['success' => true, 'message' => 'Estado actualizado'];
+        }
+        
+        return ['success' => false, 'message' => 'Error al actualizar'];
+        
+    } catch (Exception $e) {
+        error_log("Error en updateOrderStatus: " . $e->getMessage());
+        return ['success' => false, 'message' => 'Error del sistema'];
+    }
+}
+
+
+// ============================================
 // SECCIÓN 5: ADMINISTRACIÓN (OPCIONAL)
 // ============================================
 
